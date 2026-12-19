@@ -1,0 +1,10 @@
+django
+djangorestframework
+django-cors-headers
+dj-database-url
+psycopg2-binary
+boto3
+groq
+python-dotenv
+gunicorn
+whitenoise
