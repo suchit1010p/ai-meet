@@ -7,14 +7,6 @@ const api = axios.create({
   timeout: 60000,
 });
 
-export function resolveMediaUrl(url) {
-  if (!url) return "";
-  if (url.startsWith("http://") || url.startsWith("https://")) {
-    return url;
-  }
-  return `${API_URL}${url.startsWith("/") ? "" : "/"}${url}`;
-}
-
 export async function checkHealth() {
   const { data } = await api.get("/health/");
   return data;
@@ -52,6 +44,10 @@ export async function uploadMeetingAudio(meetingId, file) {
     headers: { "Content-Type": "multipart/form-data" },
   });
   return data;
+}
+
+export async function deleteRecording(recordingId) {
+  await api.delete(`/recordings/${recordingId}/`);
 }
 
 export async function transcribeMeetingAudio(meetingId) {

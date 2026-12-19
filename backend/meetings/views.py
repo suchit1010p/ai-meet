@@ -30,7 +30,7 @@ def meeting_list_create_view(request):
     title = request.data.get("title", "")
     raw_text = request.data.get("raw_text", "")
     meeting = manager.create_meeting(title=title, raw_text=raw_text)
-    serializer = MeetingDetailSerializer(meeting, context={"request": request})
+    serializer = MeetingDetailSerializer(meeting)
     return Response(serializer.data, status=status.HTTP_201_CREATED)
 
 
@@ -38,12 +38,12 @@ def meeting_list_create_view(request):
 def meeting_detail_view(request, meeting_id: int):
     if request.method == "GET":
         meeting = manager.get_meeting(meeting_id)
-        serializer = MeetingDetailSerializer(meeting, context={"request": request})
+        serializer = MeetingDetailSerializer(meeting)
         return Response(serializer.data)
 
     if request.method == "PATCH":
         meeting = manager.update_meeting(meeting_id, request.data)
-        serializer = MeetingDetailSerializer(meeting, context={"request": request})
+        serializer = MeetingDetailSerializer(meeting)
         return Response(serializer.data)
 
     manager.delete_meeting(meeting_id)
@@ -61,21 +61,27 @@ def meeting_audio_upload_view(request, meeting_id: int):
         )
 
     recording = manager.upload_audio(meeting_id, uploaded_file)
-    serializer = AudioRecordingSerializer(recording, context={"request": request})
+    serializer = AudioRecordingSerializer(recording)
     return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+@api_view(["DELETE"])
+def recording_detail_view(request, recording_id: int):
+    manager.delete_recording(recording_id)
+    return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 @api_view(["POST"])
 def meeting_transcribe_view(request, meeting_id: int):
     try:
-        transcripts = manager.transcribe_meeting(meeting_id)
+        created_count, transcripts = manager.transcribe_meeting(meeting_id)
     except ValueError as exc:
         return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     except Exception as exc:
         return Response({"detail": f"Transcription failed: {exc}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
     serializer = TranscriptSerializer(transcripts, many=True)
-    return Response({"created": len(transcripts), "transcripts": serializer.data})
+    return Response({"created": created_count, "transcripts": serializer.data})
 
 
 @api_view(["POST"])

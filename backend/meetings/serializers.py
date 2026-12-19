@@ -12,7 +12,7 @@ class AudioRecordingSerializer(serializers.ModelSerializer):
         fields = ["id", "meeting", "file_key", "url", "created_at"]
 
     def get_url(self, obj):
-        return manager.get_recording_url(obj.file_key, request=self.context.get("request"))
+        return manager.get_recording_url(obj.file_key)
 
 
 class TranscriptSerializer(serializers.ModelSerializer):

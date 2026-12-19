@@ -1,5 +1,3 @@
-import os
-import uuid
 from datetime import date
 
 from django.db import transaction
@@ -8,8 +6,7 @@ from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_date
 
 from meetings.models import AudioRecording, Meeting, MeetingNotes, Task, Transcript
-from services import ai
-from services.s3_handler import s3_handler
+from services import ai, s3_handler
 
 
 class DBManager:
@@ -49,8 +46,15 @@ class DBManager:
         meeting = get_object_or_404(Meeting, pk=meeting_id)
         meeting.delete()
 
+    def get_recording(self, recording_id: int) -> AudioRecording:
+        return get_object_or_404(AudioRecording, pk=recording_id)
+
     def create_recording(self, meeting: Meeting, file_key: str) -> AudioRecording:
         return AudioRecording.objects.create(meeting=meeting, file_key=file_key)
+
+    def delete_recording(self, recording_id: int) -> None:
+        recording = get_object_or_404(AudioRecording, pk=recording_id)
+        recording.delete()
 
     def get_untranscribed_recordings(self, meeting: Meeting):
         return meeting.recordings.filter(transcripts__isnull=True).order_by("created_at")
@@ -144,24 +148,23 @@ class DBManager:
 
 
 class OperationsManager:
-    """Orchestrates S3 file storage, Groq AI transcription/extraction, and task progress."""
+    """Orchestrates S3 file storage, Deepgram transcription, Groq extraction, and task progress."""
 
     def __init__(self, db: DBManager):
         self.db = db
 
-    def get_recording_url(self, file_key: str, request=None) -> str:
-        url = s3_handler.fetch_file(file_key)
-        if request and url.startswith("/"):
-            return request.build_absolute_uri(url)
-        return url
+    def get_recording_url(self, file_key: str) -> str:
+        return s3_handler.fetch_file(file_key)
 
     def upload_audio(self, meeting_id: int, uploaded_file) -> AudioRecording:
         meeting = self.db.get_meeting(meeting_id)
-        original_name = os.path.basename(getattr(uploaded_file, "name", "recording.webm") or "recording.webm")
-        safe_name = original_name.replace(" ", "_")
-        key = f"meetings/{meeting.id}/{uuid.uuid4().hex}_{safe_name}"
-        stored_key = s3_handler.store_file(uploaded_file, key)
-        return self.db.create_recording(meeting, stored_key)
+        key = s3_handler.store_file(uploaded_file, meeting.id)
+        return self.db.create_recording(meeting, key)
+
+    def delete_recording(self, recording_id: int) -> None:
+        recording = self.db.get_recording(recording_id)
+        s3_handler.delete_file(recording.file_key)
+        self.db.delete_recording(recording.id)
 
     def delete_meeting(self, meeting_id: int) -> None:
         meeting = self.db.get_meeting(meeting_id)
@@ -169,23 +172,23 @@ class OperationsManager:
             s3_handler.delete_file(rec.file_key)
         self.db.delete_meeting(meeting.id)
 
-    def transcribe_meeting_audio(self, meeting_id: int) -> list[Transcript]:
+    def transcribe_meeting_audio(self, meeting_id: int) -> tuple[int, list[Transcript]]:
         meeting = self.db.get_meeting(meeting_id)
         if not meeting.recordings.exists():
             raise ValueError("No audio recordings found for this meeting.")
 
         untranscribed = list(self.db.get_untranscribed_recordings(meeting))
-        if not untranscribed:
-            return []
-
-        created_transcripts = []
+        created_count = 0
         for recording in untranscribed:
-            file_bytes = s3_handler.read_file_bytes(recording.file_key)
-            filename = os.path.basename(recording.file_key) or "audio.webm"
-            text = ai.transcribe_audio(file_bytes, filename)
-            transcript = self.db.create_transcript(meeting, recording, text)
-            created_transcripts.append(transcript)
-        return created_transcripts
+            audio_bytes, content_type = s3_handler.get_file_bytes(recording.file_key)
+            text = (ai.transcribe(audio_bytes, content_type) or "").strip()
+            if not text:
+                text = "(No speech detected)"
+            self.db.create_transcript(meeting, recording, text)
+            created_count += 1
+
+        updated_transcripts = list(meeting.transcripts.all().order_by("created_at"))
+        return created_count, updated_transcripts
 
     def generate_notes_and_tasks(self, meeting_id: int) -> tuple[MeetingNotes, list[Task]]:
         meeting = self.db.get_meeting(meeting_id)
@@ -245,10 +248,13 @@ class MeetingManager:
     def upload_audio(self, meeting_id: int, uploaded_file) -> AudioRecording:
         return self.ops.upload_audio(meeting_id, uploaded_file)
 
-    def get_recording_url(self, file_key: str, request=None) -> str:
-        return self.ops.get_recording_url(file_key, request=request)
+    def delete_recording(self, recording_id: int) -> None:
+        return self.ops.delete_recording(recording_id)
 
-    def transcribe_meeting(self, meeting_id: int) -> list[Transcript]:
+    def get_recording_url(self, file_key: str) -> str:
+        return self.ops.get_recording_url(file_key)
+
+    def transcribe_meeting(self, meeting_id: int) -> tuple[int, list[Transcript]]:
         return self.ops.transcribe_meeting_audio(meeting_id)
 
     def generate_notes(self, meeting_id: int) -> tuple[MeetingNotes, list[Task]]:

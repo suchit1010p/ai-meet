@@ -4,6 +4,7 @@ import {
   createMeeting,
   createTask,
   deleteMeeting,
+  deleteRecording,
   deleteTask,
   generateMeetingNotes,
   getMeeting,
@@ -166,14 +167,25 @@ export default function App() {
     }
   }
 
+  async function handleDeleteRecording(recordingId) {
+    try {
+      await deleteRecording(recordingId);
+      setRecordings((prev) => prev.filter((rec) => rec.id !== recordingId));
+      setTranscripts((prev) => prev.filter((t) => t.recording !== recordingId));
+      showToast("Recording deleted.");
+    } catch (err) {
+      showToast(err.response?.data?.detail || "Failed to delete recording.", "error");
+    }
+  }
+
   async function handleTranscribe() {
     if (!selectedMeetingId) return;
     setIsTranscribing(true);
     try {
       const res = await transcribeMeetingAudio(selectedMeetingId);
-      if (res.transcripts?.length) {
-        setTranscripts((prev) => [...prev, ...res.transcripts]);
-        showToast(`Generated ${res.transcripts.length} transcript(s).`);
+      setTranscripts(res.transcripts || []);
+      if (res.created > 0) {
+        showToast(`Generated ${res.created} transcript(s).`);
       } else {
         showToast("All recordings are already transcribed.");
       }
@@ -284,6 +296,7 @@ export default function App() {
           <MeetingAudio
             recordings={recordings}
             onUploadAudio={handleUploadAudio}
+            onDeleteRecording={handleDeleteRecording}
             isUploading={isUploadingAudio}
           />
 

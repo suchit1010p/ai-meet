@@ -1,15 +1,20 @@
 import json
 from datetime import date
 
+import requests
 from django.conf import settings
 from groq import Groq, NotFoundError
 
+DEEPGRAM_LISTEN_URL = (
+    "https://api.deepgram.com/v1/listen"
+    "?model=nova-3&smart_format=true&punctuate=true&detect_language=true"
+)
 
 DEFAULT_CHAT_MODELS = [
+    "llama-3.3-70b-versatile",
     "openai/gpt-oss-120b",
     "openai/gpt-oss-20b",
     "qwen/qwen3.8-27b",
-    "llama-3.3-70b-versatile",
 ]
 
 
@@ -20,18 +25,26 @@ def _get_groq_client() -> Groq:
     return Groq(api_key=api_key)
 
 
-def transcribe_audio(file_bytes: bytes, filename: str) -> str:
-    """Transcribe audio bytes with Groq Whisper (whisper-large-v3-turbo)."""
-    client = _get_groq_client()
-    transcription = client.audio.transcriptions.create(
-        file=(filename, file_bytes),
-        model="whisper-large-v3-turbo",
-        response_format="json",
+def transcribe(audio_bytes: bytes, content_type: str = "audio/webm") -> str:
+    """Transcribe raw audio bytes via Deepgram REST API (nova-3)."""
+    api_key = getattr(settings, "DEEPGRAM_API_KEY", "").strip()
+    if not api_key:
+        raise ValueError("DEEPGRAM_API_KEY is not configured in environment variables.")
+
+    resp = requests.post(
+        DEEPGRAM_LISTEN_URL,
+        headers={
+            "Authorization": f"Token {api_key}",
+            "Content-Type": content_type or "audio/webm",
+        },
+        data=audio_bytes,
+        timeout=300,
     )
-    text = getattr(transcription, "text", None)
-    if text is None and isinstance(transcription, dict):
-        text = transcription.get("text", "")
-    return (text or "").strip()
+    if resp.status_code != 200:
+        raise RuntimeError(f"Deepgram transcription failed ({resp.status_code}): {resp.text}")
+
+    payload = resp.json()
+    return payload["results"]["channels"][0]["alternatives"][0]["transcript"]
 
 
 def extract_meeting_notes(content: str, today_date: str | None = None) -> dict:

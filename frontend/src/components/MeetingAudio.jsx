@@ -1,8 +1,12 @@
 import React, { useRef, useState } from "react";
-import { Mic, Square, Upload, Volume2, Loader2 } from "lucide-react";
-import { resolveMediaUrl } from "../api";
+import { Mic, Square, Upload, Volume2, Loader2, Trash2 } from "lucide-react";
 
-export default function MeetingAudio({ recordings, onUploadAudio, isUploading }) {
+export default function MeetingAudio({
+  recordings,
+  onUploadAudio,
+  onDeleteRecording,
+  isUploading,
+}) {
   const [isRecording, setIsRecording] = useState(false);
   const mediaRecorderRef = useRef(null);
   const chunksRef = useRef([]);
@@ -126,7 +130,17 @@ export default function MeetingAudio({ recordings, onUploadAudio, isUploading })
                       {new Date(rec.created_at).toLocaleString()}
                     </p>
                   </div>
-                  <audio controls src={resolveMediaUrl(rec.url)} className="h-8 w-full sm:w-72" />
+                  <div className="flex items-center gap-2">
+                    <audio src={rec.url} controls className="h-8 w-full sm:w-72" />
+                    <button
+                      type="button"
+                      onClick={() => onDeleteRecording(rec.id)}
+                      title="Delete recording"
+                      className="rounded-lg p-1.5 text-slate-400 transition hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </li>
               );
             })}

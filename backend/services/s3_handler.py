@@ -1,95 +1,94 @@
+import os
+from pathlib import Path
+from uuid import uuid4
+
 import boto3
-from django.conf import settings
-from django.core.files.storage import FileSystemStorage
+from botocore.config import Config
+from dotenv import load_dotenv
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / ".env")
+
+AWS_ACCESS_KEY_ID = os.getenv("AWS_ACCESS_KEY_ID", "").strip()
+AWS_SECRET_ACCESS_KEY = os.getenv("AWS_SECRET_ACCESS_KEY", "").strip()
+AWS_STORAGE_BUCKET_NAME = os.getenv("AWS_STORAGE_BUCKET_NAME", "").strip()
+AWS_S3_REGION_NAME = os.getenv("AWS_S3_REGION_NAME", "").strip()
+
+_missing_vars = [
+    name
+    for name, val in [
+        ("AWS_ACCESS_KEY_ID", AWS_ACCESS_KEY_ID),
+        ("AWS_SECRET_ACCESS_KEY", AWS_SECRET_ACCESS_KEY),
+        ("AWS_STORAGE_BUCKET_NAME", AWS_STORAGE_BUCKET_NAME),
+        ("AWS_S3_REGION_NAME", AWS_S3_REGION_NAME),
+    ]
+    if not val
+]
+if _missing_vars:
+    raise RuntimeError(
+        f"Missing required AWS S3 environment variables: {', '.join(_missing_vars)}"
+    )
+
+s3_client = boto3.client(
+    "s3",
+    aws_access_key_id=AWS_ACCESS_KEY_ID,
+    aws_secret_access_key=AWS_SECRET_ACCESS_KEY,
+    region_name=AWS_S3_REGION_NAME,
+    config=Config(signature_version="s3v4"),
+)
 
 
-class S3Handler:
-    """Handles secure file storage with S3 presigned URLs or local MEDIA fallback."""
+def store_file(file, meeting_id: int) -> str:
+    """Upload an audio file to private S3 storage and return its object key."""
+    filename = getattr(file, "name", "") or ""
+    ext = os.path.splitext(filename)[1].lstrip(".").lower() or "webm"
+    key = f"meetings/{meeting_id}/audio/{uuid4()}.{ext}"
+    content_type = getattr(file, "content_type", None) or "audio/webm"
 
-    def __init__(self):
-        self.access_key = settings.AWS_ACCESS_KEY_ID
-        self.secret_key = settings.AWS_SECRET_ACCESS_KEY
-        self.bucket_name = settings.AWS_STORAGE_BUCKET_NAME
-        self.region_name = settings.AWS_S3_REGION_NAME or "us-east-1"
-        self.use_s3 = bool(self.access_key and self.secret_key and self.bucket_name)
+    if hasattr(file, "seek"):
+        file.seek(0)
 
-        if self.use_s3:
-            self.client = boto3.client(
-                "s3",
-                aws_access_key_id=self.access_key,
-                aws_secret_access_key=self.secret_key,
-                region_name=self.region_name,
-            )
-            self.local_storage = None
-        else:
-            self.client = None
-            self.local_storage = FileSystemStorage(
-                location=settings.MEDIA_ROOT,
-                base_url=settings.MEDIA_URL,
-            )
-
-    def store_file(self, file, key: str) -> str:
-        """Save file to S3 (private) or local media storage and return its key."""
-        if hasattr(file, "seek"):
-            file.seek(0)
-
-        if self.use_s3:
-            extra_args = {"ACL": "private"}
-            content_type = getattr(file, "content_type", None)
-            if content_type:
-                extra_args["ContentType"] = content_type
-            try:
-                self.client.upload_fileobj(file, self.bucket_name, key, ExtraArgs=extra_args)
-            except Exception:
-                # Buckets with BucketOwnerEnforced disable ACLs; retry without ACL.
-                extra_args.pop("ACL", None)
-                if hasattr(file, "seek"):
-                    file.seek(0)
-                self.client.upload_fileobj(file, self.bucket_name, key, ExtraArgs=extra_args)
-            return key
-
-        if self.local_storage.exists(key):
-            self.local_storage.delete(key)
-        saved_key = self.local_storage.save(key, file)
-        return saved_key
-
-    def fetch_file(self, key: str) -> str:
-        """Return a presigned S3 URL or local media URL for the stored key."""
-        if self.use_s3:
-            return self.client.generate_presigned_url(
-                "get_object",
-                Params={"Bucket": self.bucket_name, "Key": key},
-                ExpiresIn=3600,
-            )
-        return self.local_storage.url(key)
-
-    def update_file(self, key: str, file) -> str:
-        """Replace an existing stored file at key and return the key."""
-        if hasattr(file, "seek"):
-            file.seek(0)
-
-        if self.use_s3:
-            return self.store_file(file, key)
-
-        if self.local_storage.exists(key):
-            self.local_storage.delete(key)
-        return self.local_storage.save(key, file)
-
-    def read_file_bytes(self, key: str) -> bytes:
-        """Read raw bytes of a stored file for downstream processing (e.g., transcription)."""
-        if self.use_s3:
-            response = self.client.get_object(Bucket=self.bucket_name, Key=key)
-            return response["Body"].read()
-
-        with self.local_storage.open(key, "rb") as stored_file:
-            return stored_file.read()
-
-    def delete_file(self, key: str) -> None:
-        """Remove a stored file if it exists."""
-        if self.use_s3:
-            self.client.delete_object(Bucket=self.bucket_name, Key=key)
-        elif self.local_storage.exists(key):
-            self.local_storage.delete(key)
+    s3_client.upload_fileobj(
+        file,
+        AWS_STORAGE_BUCKET_NAME,
+        key,
+        ExtraArgs={"ContentType": content_type},
+    )
+    return key
 
 
-s3_handler = S3Handler()
+def fetch_file(key: str, expires: int = 3600) -> str:
+    """Generate a fresh presigned GET URL for a private S3 object key."""
+    return s3_client.generate_presigned_url(
+        "get_object",
+        Params={"Bucket": AWS_STORAGE_BUCKET_NAME, "Key": key},
+        ExpiresIn=expires,
+    )
+
+
+def get_file_bytes(key: str) -> tuple[bytes, str]:
+    """Download raw audio bytes and content type from S3 for transcription."""
+    resp = s3_client.get_object(Bucket=AWS_STORAGE_BUCKET_NAME, Key=key)
+    data = resp["Body"].read()
+    content_type = resp.get("ContentType") or "audio/webm"
+    return data, content_type
+
+
+def update_file(key: str, file) -> str:
+    """Overwrite an existing S3 object at the same key."""
+    content_type = getattr(file, "content_type", None) or "audio/webm"
+    if hasattr(file, "seek"):
+        file.seek(0)
+
+    s3_client.upload_fileobj(
+        file,
+        AWS_STORAGE_BUCKET_NAME,
+        key,
+        ExtraArgs={"ContentType": content_type},
+    )
+    return key
+
+
+def delete_file(key: str) -> None:
+    """Delete an object from S3."""
+    s3_client.delete_object(Bucket=AWS_STORAGE_BUCKET_NAME, Key=key)

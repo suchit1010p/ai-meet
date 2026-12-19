@@ -5,6 +5,7 @@ dj-database-url
 psycopg2-binary
 boto3
 groq
+requests
 python-dotenv
 gunicorn
 whitenoise
